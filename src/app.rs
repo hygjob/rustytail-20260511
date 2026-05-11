@@ -34,6 +34,10 @@ pub struct TailApp {
     auto_scroll: bool,
     // 설정 창 표시 여부
     show_settings: bool,
+    // 선택된 로그 라인의 인덱스 목록 (정렬된 상태 유지)
+    selected_lines: Vec<usize>,
+    // Shift+click 범위 선택을 위한 앵커 인덱스
+    selection_anchor: Option<usize>,
 }
 
 impl TailApp {
@@ -57,6 +61,8 @@ impl TailApp {
             paused: false,
             auto_scroll: true,
             show_settings: false,
+            selected_lines: Vec::new(),
+            selection_anchor: None,
         }
     }
 
@@ -73,6 +79,8 @@ impl TailApp {
 
         // 상태 초기화 후 새 파일 열기
         self.lines.clear();
+        self.selected_lines.clear();
+        self.selection_anchor = None;
         self.file_path = path.to_string();
 
         // 새 스캐너 생성 및 파일 감시 시작
@@ -139,6 +147,16 @@ impl TailApp {
                 self.lines.clear();
             }
 
+            // 선택된 로그 복사 버튼
+            if !self.selected_lines.is_empty() {
+                if ui.button(format!("Copy ({})", self.selected_lines.len())).clicked() {
+                    let text = self.copy_selected_text();
+                    ui.output_mut(|o| {
+                        o.commands.push(egui::output::OutputCommand::CopyText(text));
+                    });
+                }
+            }
+
             // 설정 창 토글 버튼
             let settings_btn = egui::Button::new("Settings")
                 .fill(if self.show_settings {
@@ -163,6 +181,7 @@ impl TailApp {
         }
 
         let id = ui.next_auto_id();
+        let sel_color = ui.style().visuals.selection.bg_fill;
 
         // 스크롤 영역 생성
         ScrollArea::vertical()
@@ -175,15 +194,78 @@ impl TailApp {
                 // 현재 화면에 보이는 라인들만 렌더링 (가상화)
                 for idx in range.clone() {
                     let row_y = (idx - range.start) as f32 * LINE_HEIGHT;
+                    let row_rect = egui::Rect::from_min_size(
+                        egui::pos2(0.0, row_y),
+                        Vec2::new(available_width, LINE_HEIGHT),
+                    );
+
+                    // 행 클릭 감지를 위한 인터랙션 영역 할당
+                    let response = ui.allocate_rect(row_rect, egui::Sense::click());
+
+                    // 우클릭 → 컨텍스트 메뉴 (선택된 행 복사)
+                    response.context_menu(|ui| {
+                        if ui.button("Copy").clicked() {
+                            let text = self.copy_selected_text();
+                            ui.output_mut(|o| {
+                                o.commands.push(egui::output::OutputCommand::CopyText(text));
+                            });
+                            ui.close_menu();
+                        }
+                    });
+
+                    // Shift+click / Ctrl+click / 일반 클릭 처리
+                    if response.clicked() {
+                        let modifiers = ui.ctx().input(|i| i.modifiers);
+                        if modifiers.shift {
+                            // 범위 선택: anchor부터 clicked까지
+                            if let Some(anchor) = self.selection_anchor {
+                                let (start, end) = if anchor <= idx {
+                                    (anchor, idx)
+                                } else {
+                                    (idx, anchor)
+                                };
+                                if modifiers.ctrl || modifiers.command {
+                                    // Ctrl+Shift+click: 기존 선택 유지하며 범위 추가
+                                    for i in start..=end {
+                                        if !self.selected_lines.contains(&i) {
+                                            self.selected_lines.push(i);
+                                        }
+                                    }
+                                } else {
+                                    // Shift+click: 해당 범위만 선택
+                                    self.selected_lines = (start..=end).collect();
+                                }
+                                self.selected_lines.sort();
+                            } else {
+                                // anchor가 없으면 단일 선택
+                                self.selected_lines = vec![idx];
+                                self.selection_anchor = Some(idx);
+                            }
+                        } else if modifiers.ctrl || modifiers.command {
+                            // Ctrl+click: 토글 선택
+                            if let Some(pos) = self.selected_lines.iter().position(|&x| x == idx) {
+                                self.selected_lines.remove(pos);
+                            } else {
+                                self.selected_lines.push(idx);
+                                self.selected_lines.sort();
+                            }
+                            self.selection_anchor = Some(idx);
+                        } else {
+                            // 일반 클릭: 단일 선택
+                            self.selected_lines = vec![idx];
+                            self.selection_anchor = Some(idx);
+                        }
+                    }
 
                     if let Some(line) = self.lines.get(idx) {
-                        // 하이라이트 배경 그리기
+                        // 선택된 행 하이라이트 (가장 아래 레이어)
+                        if self.selected_lines.contains(&idx) {
+                            ui.painter().rect_filled(row_rect, 0.0, sel_color);
+                        }
+
+                        // 하이라이트 규칙 배경 그리기
                         if let Some(bg) = line.highlight {
-                            let rect = egui::Rect::from_min_size(
-                                egui::pos2(0.0, row_y),
-                                Vec2::new(available_width, LINE_HEIGHT),
-                            );
-                            ui.painter().rect_filled(rect, 0.0, bg);
+                            ui.painter().rect_filled(row_rect, 0.0, bg);
                         }
 
                         // 줄 번호 그리기
@@ -206,6 +288,16 @@ impl TailApp {
                     }
                 }
             });
+    }
+
+    // 선택된 로그 라인의 내용을 줄바꿈으로 연결하여 반환한다.
+    fn copy_selected_text(&self) -> String {
+        self.selected_lines
+            .iter()
+            .filter_map(|&idx| self.lines.get(idx))
+            .map(|line| line.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     // 하이라이트 규칙 설정 창 렌더링
@@ -347,6 +439,18 @@ impl eframe::App for TailApp {
             }
         }
 
+        // Alt+C: 선택된 로그 라인을 클립보드로 복사
+        // (Ctrl+C는 Windows 시스템이 가로채서 egui에 전달되지 않음)
+        let alt_c = ctx.input(|i| {
+            i.key_down(egui::Key::C) && i.modifiers.alt
+        });
+        if alt_c && !self.selected_lines.is_empty() {
+            let text = self.copy_selected_text();
+            ctx.output_mut(|o| {
+                o.commands.push(egui::output::OutputCommand::CopyText(text));
+            });
+        }
+
         // 파일이 열려 있으면 다음 프레임 요청 (약 60fps)
         if self.line_rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -372,6 +476,11 @@ impl eframe::App for TailApp {
                     ui.label(format!("{} lines", self.lines.len()));
                     if self.paused {
                         ui.label(egui::RichText::new("[PAUSED]").color(Color32::RED));
+                    }
+                    // 복사 단축키 안내
+                    if !self.selected_lines.is_empty() {
+                        let hint = format!("[Alt+C to copy]");
+                        ui.label(egui::RichText::new(hint).color(Color32::DARK_GRAY));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.file_path.is_empty() {
