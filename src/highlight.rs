@@ -79,10 +79,17 @@ impl HighlightEngine {
                 continue;
             }
 
+            // 빈 패턴은 Regex::new("")가 panic을 일으키므로 건너뜀
+            if rule.pattern.is_empty() {
+                continue;
+            }
+
             let re = self
                 .cache
                 .entry(rule.pattern.clone())
-                .or_insert_with(|| Regex::new(&rule.pattern).expect("invalid regex pattern"));
+                .or_insert_with(|| {
+                    Regex::new(&rule.pattern).expect("invalid regex pattern")
+                });
 
             if re.is_match(&line.content) {
                 if let Some(bg) = rule.background {

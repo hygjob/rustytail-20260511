@@ -93,15 +93,18 @@ impl TailApp {
         }
     }
 
-    // 상단 툴퍼 UI 렌더링
+    // 상단 툴바 UI 렌더링
     fn draw_toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let mut open_path = self.file_path.clone();
             ui.label("File:");
+            // 버튼들이 항상 보이도록 TextEdit 너비를 제한
+            let avail = ui.available_width();
+            let edit_width = (avail - 320.0).max(120.0);
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut open_path)
                     .hint_text("Enter log file path...")
-                    .desired_width(f32::INFINITY),
+                    .desired_width(edit_width),
             );
 
             if resp.changed() {
@@ -128,7 +131,13 @@ impl TailApp {
             }
 
             // 설정 창 토글 버튼
-            if ui.button("Settings").clicked() {
+            let settings_btn = egui::Button::new("Settings")
+                .fill(if self.show_settings {
+                    ui.style().visuals.selection.bg_fill
+                } else {
+                    ui.style().visuals.widgets.inactive.bg_fill
+                });
+            if ui.add(settings_btn).clicked() {
                 self.show_settings = !self.show_settings;
             }
         });
@@ -205,15 +214,18 @@ impl TailApp {
                 ui.separator();
 
                 let rules = self.highlight_engine.rules_mut();
-                let mut changed = false;
                 let mut remove_idx: Option<usize> = None;
 
                 // 각 규칙 편집 UI
                 for (i, rule) in rules.iter_mut().enumerate() {
+                    let mut changed = false;
                     ui.group(|ui| {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut rule.enabled, "");
-                            ui.strong(&rule.name);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut rule.name)
+                                    .desired_width(150.0),
+                            );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.button("X").clicked() {
                                     remove_idx = Some(i);
@@ -230,23 +242,39 @@ impl TailApp {
                             );
                         });
 
-                        // 배경색 및 우선순위 설정
                         ui.horizontal(|ui| {
                             ui.label("Bg:");
                             let mut r = rule.background.map_or(0, |c| c.r);
                             let mut g = rule.background.map_or(0, |c| c.g);
                             let mut b = rule.background.map_or(0, |c| c.b);
-                                    changed |= ui
-                                        .add(egui::Slider::new(&mut r, 0..=255).text("R"))
-                                        .changed();
-                                    changed |= ui
-                                        .add(egui::Slider::new(&mut g, 0..=255).text("G"))
-                                        .changed();
-                                    changed |= ui
-                                        .add(egui::Slider::new(&mut b, 0..=255).text("B"))
-                                        .changed();
+                            changed |= ui
+                                .add(egui::Slider::new(&mut r, 0..=255).text("R"))
+                                .changed();
+                            changed |= ui
+                                .add(egui::Slider::new(&mut g, 0..=255).text("G"))
+                                .changed();
+                            changed |= ui
+                                .add(egui::Slider::new(&mut b, 0..=255).text("B"))
+                                .changed();
                             if changed {
                                 rule.background = Some(RgbaColor::with_alpha(r, g, b, 0.25));
+                            }
+                            if let Some(c) = rule.background {
+                                let preview_color = egui::Color32::from_rgba_premultiplied(
+                                    c.r, c.g, c.b, (c.a * 255.0) as u8,
+                                );
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(24.0, 20.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(rect, 3.0, preview_color);
+                                ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(1.0, egui::Color32::GRAY), egui::StrokeKind::Middle);
+                            } else {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(24.0, 20.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(1.0, egui::Color32::DARK_GRAY), egui::StrokeKind::Middle);
                             }
                             ui.label("Priority:");
                             ui.add(egui::Slider::new(&mut rule.priority, 0..=255));
