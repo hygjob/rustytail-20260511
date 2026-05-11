@@ -1,0 +1,35 @@
+[package]
+name = "rusty-tail"
+version = "0.1.0"
+description = "High-performance log viewer for Windows - RustyTail"
+edition = "2024"
+rust-version = "1.85"
+
+[dependencies]
+# GUI framework - Immediate Mode
+eframe = "0.31"
+egui = "0.31"
+
+# Async runtime
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "io-util", "time"] }
+
+# File system watcher
+notify = "8"
+
+# Regex for highlight patterns
+regex = "1"
+
+# Serialization for config persistence
+serde = { version = "1", features = ["derive"] }
+
+# Async file reading utilities
+tokio-util = "0.7"
+
+# Timestamp parsing
+chrono = { version = "0.4", features = ["serde"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
