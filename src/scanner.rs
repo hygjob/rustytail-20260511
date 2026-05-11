@@ -30,6 +30,30 @@ impl FileScanner {
     }
 }
 
+/// 파일의 현재 위치(file_pos) 이후의 새 데이터를 읽어 채널로 전송한다.
+/// 읽기에 성공하면 file_pos와 line_counter가 갱신된다.
+fn read_new_data(
+    watch_path: &PathBuf,
+    file_pos: &mut u64,
+    line_counter: &mut u64,
+    file_tx: &tokio::sync::mpsc::UnboundedSender<LogLine>,
+) -> Result<(), ()> {
+    let mut file = std::fs::File::open(watch_path).map_err(|_| ())?;
+    file.seek(SeekFrom::Start(*file_pos)).map_err(|_| ())?;
+    let mut buf = String::new();
+    file.read_to_string(&mut buf).map_err(|_| ())?;
+    for line in buf.lines() {
+        *line_counter += 1;
+        file_tx
+            .send(LogLine::new(*line_counter, line.to_string()))
+            .map_err(|_| ())?;
+    }
+    if let Ok(meta) = std::fs::metadata(watch_path) {
+        *file_pos = meta.len();
+    }
+    Ok(())
+}
+
 impl LogScanner for FileScanner {
     async fn watch(&mut self, path: PathBuf) -> UnboundedReceiver<LogLine> {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -91,6 +115,11 @@ impl LogScanner for FileScanner {
                 }
             }
 
+            // Polling fallback: 버퍼링된 로그(write 후 flush되지 않은 상태)는
+            // notify 이벤트가 발생하지 않으므로 주기적으로 파일 크기를 직접 확인한다.
+            let poll_interval = std::time::Duration::from_millis(1000);
+            let mut last_poll = std::time::Instant::now();
+
             while running.load(Ordering::Relaxed) {
                 match notify_rx.recv_timeout(std::time::Duration::from_millis(250)) {
                     Ok(Ok(event)) => match event.kind {
@@ -108,25 +137,14 @@ impl LogScanner for FileScanner {
                             }
 
                             if new_len > file_pos {
-                                let mut file = match std::fs::File::open(&watch_path) {
-                                    Ok(f) => f,
-                                    Err(_) => continue,
-                                };
-                                if file.seek(SeekFrom::Start(file_pos)).is_ok() {
-                                    let mut buf = String::new();
-                                    if file.read_to_string(&mut buf).is_ok() {
-                                        for line in buf.lines() {
-                                            line_counter += 1;
-                                            if file_tx
-                                                .send(LogLine::new(line_counter, line.to_string()))
-                                                .is_err()
-                                            {
-                                                return;
-                                            }
-                                        }
-                                    }
+                                if let Err(()) = read_new_data(
+                                    &watch_path,
+                                    &mut file_pos,
+                                    &mut line_counter,
+                                    &file_tx,
+                                ) {
+                                    return;
                                 }
-                                file_pos = new_len;
                             }
                         }
                         EventKind::Remove(_) => {
@@ -137,7 +155,29 @@ impl LogScanner for FileScanner {
                         _ => {}
                     },
                     Ok(Err(_)) => continue,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        // notify 이벤트 없이도 주기적으로 파일을 확인하여
+                        // 버퍼링된 상태에서 쌓인 로그를 읽어온다.
+                        if last_poll.elapsed() >= poll_interval {
+                            last_poll = std::time::Instant::now();
+                            if let Ok(meta) = std::fs::metadata(&watch_path) {
+                                let new_len = meta.len();
+                                if new_len > file_pos {
+                                    if read_new_data(
+                                        &watch_path,
+                                        &mut file_pos,
+                                        &mut line_counter,
+                                        &file_tx,
+                                    )
+                                    .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
