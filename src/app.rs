@@ -4,6 +4,7 @@ use eframe::egui::{self, Color32, ScrollArea, Ui, Vec2};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use crate::config;
 use crate::highlight::HighlightEngine;
 use crate::log_line::{LogLine, RgbaColor};
 use crate::scanner::{FileScanner, LogScanner, MAX_LINES};
@@ -38,13 +39,21 @@ pub struct TailApp {
 impl TailApp {
     // 새로운 TailApp 인스턴스 생성
     pub fn new(handle: Handle) -> Self {
+        // 저장된 설정이 있으면 불러오고, 없으면 기본 규칙 사용
+        let saved = config::load_rules();
+        let highlight_engine = if saved.is_empty() {
+            HighlightEngine::with_defaults()
+        } else {
+            HighlightEngine::new(saved)
+        };
+
         Self {
             handle,
             file_path: String::new(),
             lines: VecDeque::with_capacity(MAX_LINES),
             scanner: None,
             line_rx: None,
-            highlight_engine: HighlightEngine::with_defaults(),
+            highlight_engine,
             paused: false,
             auto_scroll: true,
             show_settings: false,
@@ -215,6 +224,7 @@ impl TailApp {
 
                 let rules = self.highlight_engine.rules_mut();
                 let mut remove_idx: Option<usize> = None;
+                let mut needs_save = false;
 
                 // 각 규칙 편집 UI
                 for (i, rule) in rules.iter_mut().enumerate() {
@@ -247,14 +257,17 @@ impl TailApp {
                             let mut r = rule.background.map_or(0, |c| c.r);
                             let mut g = rule.background.map_or(0, |c| c.g);
                             let mut b = rule.background.map_or(0, |c| c.b);
+                            ui.label("R");
                             changed |= ui
-                                .add(egui::Slider::new(&mut r, 0..=255).text("R"))
+                                .add(egui::Slider::new(&mut r, 0..=255))
                                 .changed();
+                            ui.label("G");
                             changed |= ui
-                                .add(egui::Slider::new(&mut g, 0..=255).text("G"))
+                                .add(egui::Slider::new(&mut g, 0..=255))
                                 .changed();
+                            ui.label("B");
                             changed |= ui
-                                .add(egui::Slider::new(&mut b, 0..=255).text("B"))
+                                .add(egui::Slider::new(&mut b, 0..=255))
                                 .changed();
                             if changed {
                                 rule.background = Some(RgbaColor::with_alpha(r, g, b, 0.25));
@@ -280,11 +293,15 @@ impl TailApp {
                             ui.add(egui::Slider::new(&mut rule.priority, 0..=255));
                         });
                     });
+                    if changed {
+                        needs_save = true;
+                    }
                 }
 
                 // 규칙 삭제
                 if let Some(idx) = remove_idx {
                     rules.remove(idx);
+                    needs_save = true;
                 }
 
                 ui.separator();
@@ -295,14 +312,20 @@ impl TailApp {
                         format!("Rule {}", rules.len() + 1),
                         String::new(),
                     ));
+                    needs_save = true;
+                }
+
+                if needs_save {
+                    config::save_rules(rules);
                 }
             });
     }
 }
 
-// 앱 종료 시 스캐너 정리
+// 앱 종료 시 스캐너 정리 및 설정 저장
 impl Drop for TailApp {
     fn drop(&mut self) {
+        config::save_rules(self.highlight_engine.rules());
         if let Some(mut scanner) = self.scanner.take() {
             scanner.stop_sync();
         }

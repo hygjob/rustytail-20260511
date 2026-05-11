@@ -14,6 +14,11 @@ pub struct HighlightEngine {
 }
 
 impl HighlightEngine {
+    /// 주어진 규칙 목록으로 엔진을 생성한다.
+    pub fn new(rules: Vec<HighlightRule>) -> Self {
+        Self { rules, cache: HashMap::new() }
+    }
+
     pub fn with_defaults() -> Self {
         let rules = vec![
             HighlightRule {
